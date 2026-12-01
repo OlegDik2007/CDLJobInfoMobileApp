@@ -17,7 +17,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: info.cdljob.driverhub
-        MARKETING_VERSION: 0.9.0
-        CURRENT_PROJECT_VERSION: 9
+        MARKETING_VERSION: 0.9.1
+        CURRENT_PROJECT_VERSION: 10
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: 1
+
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: CDLDriverHub/CDLDriverHub.Debug.entitlements
+        Release:
+          CODE_SIGN_ENTITLEMENTS: CDLDriverHub/CDLDriverHub.Release.entitlements
