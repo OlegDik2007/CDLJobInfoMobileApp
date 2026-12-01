@@ -6,8 +6,9 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
     static let shared = LocationPermissionManager()
 
     private let manager = CLLocationManager()
-    private let backgroundTrackingKey = "cdl_background_road_alerts_enabled"
+    private let backgroundTrackingKey = "cdl_background_road_alerts_explicit_v2"
     private var previousLocation: CLLocation?
+    private var requestedForegroundPosition = false
 
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
 
@@ -22,17 +23,20 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
         guard CLLocationManager.locationServicesEnabled() else { return }
         authorizationStatus = manager.authorizationStatus
         resumeBackgroundTrackingIfAuthorized()
+        MobileDeviceApi.setPushEnabled(UserDefaults.standard.bool(forKey: backgroundTrackingKey) && manager.authorizationStatus == .authorizedAlways)
     }
 
     func requestForegroundLocation() {
         guard CLLocationManager.locationServicesEnabled() else { return }
+        requestedForegroundPosition = true
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
+            requestedForegroundPosition = false
             manager.requestLocation()
         case .denied, .restricted:
-            break
+            requestedForegroundPosition = false
         @unknown default:
             break
         }
@@ -41,6 +45,7 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
     func stopRoadAlertTracking() {
         UserDefaults.standard.set(false, forKey: backgroundTrackingKey)
         manager.stopMonitoringSignificantLocationChanges()
+        previousLocation = nil
         MobileDeviceApi.setPushEnabled(false)
     }
 
@@ -48,14 +53,13 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
         guard CLLocationManager.locationServicesEnabled() else { return }
 
         UserDefaults.standard.set(true, forKey: backgroundTrackingKey)
-        MobileDeviceApi.setPushEnabled(true)
+        MobileDeviceApi.setPushEnabled(manager.authorizationStatus == .authorizedAlways)
 
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
 
         case .authorizedWhenInUse:
-            manager.requestLocation()
             manager.requestAlwaysAuthorization()
 
         case .authorizedAlways:
@@ -83,14 +87,25 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
-
-        guard UserDefaults.standard.bool(forKey: backgroundTrackingKey) else { return }
+        if requestedForegroundPosition && (manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways) {
+            requestedForegroundPosition = false
+            manager.requestLocation()
+        }
+        guard UserDefaults.standard.bool(forKey: backgroundTrackingKey) else {
+            manager.stopMonitoringSignificantLocationChanges()
+            return
+        }
+        if manager.authorizationStatus != .authorizedAlways {
+            manager.stopMonitoringSignificantLocationChanges()
+            MobileDeviceApi.setPushEnabled(false)
+        }
 
         switch manager.authorizationStatus {
         case .authorizedWhenInUse:
             manager.requestAlwaysAuthorization()
 
         case .authorizedAlways:
+            MobileDeviceApi.setPushEnabled(true)
             startSignificantLocationTracking()
             manager.requestLocation()
 
@@ -110,7 +125,8 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
         }
 
         previousLocation = location
-        guard UserDefaults.standard.bool(forKey: backgroundTrackingKey) else { return }
+        guard UserDefaults.standard.bool(forKey: backgroundTrackingKey),
+              manager.authorizationStatus == .authorizedAlways else { return }
 
         MobileDeviceApi.updateLocation(
             latitude: location.coordinate.latitude,
@@ -145,7 +161,7 @@ enum MobileDeviceApi {
     private static let baseURL = URL(string: "https://cdljob.info")!
     private static let fallbackDeviceIdKey = "cdl_ios_device_id"
     private static let pushTokenKey = "cdl_ios_push_token"
-    private static let monitorKey = "cdl_background_road_alerts_enabled"
+    private static let monitorKey = "cdl_background_road_alerts_explicit_v2"
 
     private static var deviceId: String {
         if let identifier = UIDevice.current.identifierForVendor?.uuidString {
@@ -175,7 +191,7 @@ enum MobileDeviceApi {
 
     static func registerPushToken(_ token: String) {
         UserDefaults.standard.set(token, forKey: pushTokenKey)
-        setPushEnabled(UserDefaults.standard.bool(forKey: monitorKey))
+        setPushEnabled(UserDefaults.standard.bool(forKey: monitorKey) && LocationPermissionManager.shared.authorizationStatus == .authorizedAlways)
     }
 
     static func setPushEnabled(_ enabled: Bool) {
@@ -224,7 +240,7 @@ enum MobileDeviceApi {
         request.httpBody = payload
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("CDLDriverHubIOS/0.7", forHTTPHeaderField: "User-Agent")
+        request.setValue("CDLDriverHubIOS/0.9.1", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: request).resume()
     }
