@@ -15,7 +15,8 @@ struct DriverHubWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        configuration.applicationNameForUserAgent = "CDLDriverHubIOS/0.9 SwiftUI"
+        configuration.allowsInlineMediaPlayback = true
+        configuration.applicationNameForUserAgent = "CDLDriverHubIOS/0.9.1 SwiftUI"
 
         let controller = configuration.userContentController
         controller.add(context.coordinator, name: "cdlNative")
@@ -58,7 +59,7 @@ struct DriverHubWebView: UIViewRepresentable {
             ? URL(string: "https://cdljob.info/mobile-app/#alerts")!
             : appURL
 
-        webView.load(URLRequest(url: initialURL, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 30))
+        webView.load(URLRequest(url: initialURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
         return webView
     }
 
@@ -97,6 +98,9 @@ struct DriverHubWebView: UIViewRepresentable {
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "cdlNative",
+                  message.frameInfo.isMainFrame,
+                  message.frameInfo.securityOrigin.protocol == "https",
+                  message.frameInfo.securityOrigin.host == "cdljob.info",
                   let payload = message.body as? [String: Any],
                   let type = payload["type"] as? String else { return }
 
@@ -106,6 +110,7 @@ struct DriverHubWebView: UIViewRepresentable {
                 locationPermission.requestRoadAlertTracking()
             } else if type == "backgroundAlertsStopped" {
                 locationPermission.stopRoadAlertTracking()
+                webView?.evaluateJavaScript("window.dispatchEvent(new Event('cdl-monitoring-stopped'))", completionHandler: nil)
             } else if type == "languageChanged",
                       let language = payload["language"] as? String,
                       ["en", "uk", "ru", "es", "uz"].contains(language) {
