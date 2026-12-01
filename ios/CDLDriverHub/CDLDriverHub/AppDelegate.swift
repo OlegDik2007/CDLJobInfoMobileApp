@@ -25,6 +25,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        // APNs may have failed while offline on first launch, or the user may
+        // have enabled notifications later in Settings. Retry on foreground.
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let enabled: Bool
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                enabled = true
+            default:
+                enabled = false
+            }
+            guard enabled else { return }
+            DispatchQueue.main.async {
+                application.registerForRemoteNotifications()
+            }
+        }
+    }
+
     func application(
         _ application: UIApplication,
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
