@@ -29,13 +29,34 @@ jobs:
           python3 ../../branding/render_icons.py --platform ios
 
       - name: Compile iOS release archive (not signed)
+        shell: bash
         run: |
+          set -o pipefail
           xcodebuild -project CDLDriverHub.xcodeproj \
             -scheme CDLDriverHub \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/CDLDriverHub.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO archive
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO archive 2>&1 | tee "$RUNNER_TEMP/ios-archive.log"
+      - name: Validate archive contents
+        run: |
+          APP="$RUNNER_TEMP/CDLDriverHub.xcarchive/Products/Applications/CDLDriverHub.app"
+          test -d "$APP"
+          test -f "$APP/PrivacyInfo.xcprivacy"
+          plutil -lint "$APP/Info.plist" "$APP/PrivacyInfo.xcprivacy"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = "info.cdljob.driverhub"
+      - name: Upload archive diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-archive-log
+          path: ${{ runner.temp }}/ios-archive.log
+          if-no-files-found: warn
+      - name: Upload unsigned archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: CDLHub-unsigned-xcarchive
+          path: ${{ runner.temp }}/CDLDriverHub.xcarchive
       - name: Archive compilation succeeded
         run: echo 'Release archive compiles. Production IPA requires Apple Developer signing and provisioning.'
