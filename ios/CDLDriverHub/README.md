@@ -1,47 +1,20 @@
-# CDL Live Road — iOS
+# CDL Hub — iOS release guide
 
-Native Swift + SwiftUI shell for CDLJOBINFO Live Road.
+Version 0.9.1 (build 10), bundle ID `info.cdljob.driverhub`, iPhone, iOS 16+. Shared production UI: https://cdljob.info/mobile-app/.
 
-## v0.3
+## Build verification
+The shared CDLDriverHub Xcode scheme supports Debug simulator builds and Release device archives. GitHub Actions runs both without signing; the archive workflow uploads the unsigned archive and diagnostic logs. These artifacts are not installable on an iPhone.
 
-- Opens https://cdljob.info/mobile-app/ in WKWebView
-- Native APNs device-token registration with the CDLJOBINFO backend
-- Native notification permission and alert presentation
-- Notification tap opens the Alerts tab
-- Native GPS permission bridge for the Live Road UI
-- Requests Always location access for the optional background road-alert feature
-- Uses Apple's low-power significant-change location monitoring instead of continuous GPS
-- Posts significant location changes to /api/mobile-device-location
-- Debug builds register APNs sandbox tokens; Release/TestFlight builds register production tokens
-- Bundle ID: info.cdljob.driverhub
-- iOS 16+ / iPhone and iPad
+## Signed TestFlight release (account owner)
+1. Open CDLDriverHub.xcodeproj in current Xcode on a Mac. Sign in with the enrolled Apple Developer account.
+2. In Signing & Capabilities choose the actual team, enable automatic signing, and confirm the existing bundle ID and Push Notifications capability. Register this exact App ID in the Apple portal if not already registered.
+3. Create the matching iOS app record in App Store Connect if one does not exist. Choose an unused build number before uploading.
+4. Select Any iOS Device (arm64), Product > Archive, then Distribute App > App Store Connect > Upload. Use the signed Release build, not the unsigned CI archive.
+5. Complete export compliance, add internal TestFlight testers, and install via Apple's TestFlight invitation. External testing may require Beta App Review.
+6. Configure APNS_TEAM_ID, APNS_KEY_ID, APNS_PRIVATE_KEY and APNS_BUNDLE_ID in the production backend secret store. Never commit private keys or signing certificates. Debug uses sandbox APNs; Release/TestFlight uses production.
+7. Verify on physical iPhone: launch, manual roads, GPS, separate background opt-in/Always permission, stopping monitoring, map pinch/drag, camera HLS, news, photo chat, account deletion, and APNs alert receipt/tap. Simulator success does not prove these work.
 
-## Apple Developer setup required
+Privacy policy: https://cdljob.info/privacy-policy
+Support: contact@cdljob.info
 
-Before APNs can deliver notifications:
-
-1. In Xcode -> Signing & Capabilities, choose the Apple Developer Team.
-2. Add the Push Notifications capability for the CDLDriverHub target.
-3. Ensure the App ID for info.cdljob.driverhub has Push Notifications enabled.
-4. Create an APNs Auth Key in the Apple Developer portal.
-5. Configure the backend secrets:
-   - APNS_TEAM_ID
-   - APNS_KEY_ID
-   - APNS_PRIVATE_KEY
-   - APNS_BUNDLE_ID=info.cdljob.driverhub
-
-The backend accepts either a PEM APNs private key or a base64-encoded PEM value.
-
-## Background location model
-
-The app uses startMonitoringSignificantLocationChanges rather than continuous background GPS. This is lower-power and is intended to keep the server's last road-alert location reasonably current while the driver is moving.
-
-The user must grant Always location access for background significant-change updates.
-
-## Run
-
-Open CDLDriverHub.xcodeproj in Xcode, choose the CDLDriverHub target, select your Apple Developer Team and run on a physical iPhone.
-
-## TestFlight
-
-Product -> Archive -> Distribute App -> App Store Connect -> Upload.
+Before public submission, complete App Privacy declarations based on actual binary and backend traffic; review background location, user-generated chat moderation, account deletion and App Review requirements. No Apple account, signing identity, or TestFlight invitation is included in this repository.
