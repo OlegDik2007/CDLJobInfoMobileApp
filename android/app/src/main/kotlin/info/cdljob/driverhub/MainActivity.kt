@@ -10,7 +10,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings
+import android.app.NotificationManager
 import android.view.View
+import android.view.WindowInsets
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import android.webkit.WebResourceError
+import android.widget.Button
+import android.widget.TextView
+import android.view.Gravity
+import android.view.ContextThemeWrapper
 import android.view.Menu
 import android.view.MenuItem
 import android.webkit.GeolocationPermissions
@@ -22,6 +32,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import android.widget.LinearLayout
+import android.widget.Toolbar
+import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import androidx.core.content.FileProvider
 import java.io.File
@@ -39,10 +52,14 @@ class MainActivity : Activity() {
     }
 
     private lateinit var webView: WebView
+    private lateinit var offlinePanel: LinearLayout
+    private var failedUrl: String? = null
+    private var backCallback: OnBackInvokedCallback? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var pendingGeoOrigin: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraImageUri: Uri? = null
+    private var pendingLocalNotificationTest = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,9 +71,62 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(7, 17, 31))
             overScrollMode = View.OVER_SCROLL_NEVER
         }
-        setContentView(webView)
+        // A real native toolbar exposes News and the overflow options under NoActionBar.
+        val toolbar = Toolbar(ContextThemeWrapper(this, android.R.style.ThemeOverlay_Material_Dark_ActionBar)).apply {
+            title = getString(R.string.app_name)
+            setTitleTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(7, 17, 31))
+        }
+        val toolbarHeight = (52 * resources.displayMetrics.density).toInt()
+        offlinePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(Color.rgb(7, 17, 31))
+            val spacing = (24 * resources.displayMetrics.density).toInt()
+            setPadding(spacing, spacing, spacing, spacing)
+            addView(TextView(this@MainActivity).apply {
+                text = "Unable to load CDL Hub. Check your connection and try again."
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                gravity = Gravity.CENTER
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Retry"
+                setOnClickListener {
+                    val url = failedUrl ?: APP_URL
+                    failedUrl = null
+                    offlinePanel.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    webView.loadUrl(url)
+                }
+            })
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(toolbar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, toolbarHeight))
+            addView(webView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(offlinePanel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            container.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
+        setContentView(container)
+        container.requestApplyInsets()
+        setActionBar(toolbar)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val callback = OnBackInvokedCallback { handleBackNavigation() }
+            backCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+        }
 
         configureWebView()
+        // The high-priority channel must exist before FCM posts background notifications.
+        CdlFirebaseMessagingService.ensureAlertChannel(this)
         initializePush()
         requestNotificationPermissionIfNeeded()
         startRoadTrackingIfAllowed()
@@ -69,9 +139,9 @@ class MainActivity : Activity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 2001, 0, "News").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        menu.add(0, 2002, 1, "Road Hub")
-        menu.add(0, 2003, 2, "Driver Health")
+        menu.add(0, 2001, 0, NativeLanguage.t(this, "menu_news")).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, 2002, 1, NativeLanguage.t(this, "menu_road_hub"))
+        menu.add(0, 2003, 2, NativeLanguage.t(this, "menu_driver_health"))
         return true
     }
 
@@ -92,13 +162,21 @@ class MainActivity : Activity() {
     }
 
     private fun initializePush() {
-        if (!FirebaseBootstrap.initialize(this)) return
-
-        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-            if (task.isSuccessful) {
-                task.result?.let { DeviceApi.registerPushToken(this, it) }
-            }
+        if (!FirebaseBootstrap.initialize(this)) {
+            Log.w("CDLPush", "Android Firebase client configuration is missing; remote notifications unavailable")
+            return
         }
+        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            val token = if (task.isSuccessful) task.result else null
+            if (!token.isNullOrBlank()) DeviceApi.registerPushToken(this, token)
+            else Log.w("CDLPush", "FCM token unavailable; will retry after reopening CDL Hub")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Retrying is safe even if a valid token already exists: registration is idempotent.
+        if (!DeviceApi.isPushRegistered(this)) initializePush()
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -119,10 +197,18 @@ class MainActivity : Activity() {
         if (!fine && !coarse) return
 
         val intent = Intent(this, RoadLocationService::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (error: RuntimeException) {
+            // Android 12+ can reject a foreground-service launch outside the eligible window.
+            Log.w("CDLHub", "Road tracking could not start", error)
+            getSharedPreferences("cdl_settings", MODE_PRIVATE).edit().putBoolean(MONITOR_PREF, false).apply()
+            DeviceApi.setNotificationsEnabled(this, false)
+            Toast.makeText(this, NativeLanguage.t(this, "monitor_start_failed"), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -142,6 +228,35 @@ class MainActivity : Activity() {
         Toast.makeText(this, NativeLanguage.t(this, "monitor_enabled"), Toast.LENGTH_LONG).show()
     }
 
+    private fun testLocalNotification() {
+        // This checks Android notification permission and channel, NOT Firebase delivery.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingLocalNotificationTest = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        CdlFirebaseMessagingService.ensureAlertChannel(this)
+        val channel = manager.getNotificationChannel(CdlFirebaseMessagingService.ALERT_CHANNEL_ID)
+        if (!manager.areNotificationsEnabled() || channel?.importance == NotificationManager.IMPORTANCE_NONE) {
+            AlertDialog.Builder(this)
+                .setTitle("Road notifications are blocked")
+                .setMessage("Enable CDL Hub notifications and the Road alerts channel in Android settings.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    })
+                }
+                .show()
+            return
+        }
+        CdlFirebaseMessagingService.showLocalTestNotification(this)
+        Toast.makeText(this, "Test posted locally. Firebase push delivery must be tested separately.", Toast.LENGTH_LONG).show()
+    }
+
     private fun requestRoadMonitoringConsent() {
         AlertDialog.Builder(this)
             .setTitle(NativeLanguage.t(this, "monitor_title"))
@@ -154,6 +269,9 @@ class MainActivity : Activity() {
     private inner class RoadMonitoringBridge {
         @JavascriptInterface
         fun start() = runOnUiThread { requestRoadMonitoringConsent() }
+
+        @JavascriptInterface
+        fun testNotification() = runOnUiThread { testLocalNotification() }
 
         @JavascriptInterface
         fun stop() = runOnUiThread {
@@ -172,6 +290,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun setLanguage(language: String) {
             NativeLanguage.set(this@MainActivity, language)
+            runOnUiThread { invalidateOptionsMenu() }
         }
     }
 
@@ -185,7 +304,7 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = true
-            userAgentString = "$userAgentString CDLDriverHubAndroid/0.9.1 Kotlin"
+            userAgentString = "$userAgentString CDLHubAndroid/${BuildConfig.VERSION_NAME} Kotlin"
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
@@ -226,7 +345,7 @@ class MainActivity : Activity() {
                 }
 
                 return try {
-                    val chooserIntent = Intent.createChooser(galleryIntent, "Add road photo").apply {
+                    val chooserIntent = Intent.createChooser(galleryIntent, NativeLanguage.t(this@MainActivity, "add_road_photo")).apply {
                         if (cameraIntents.isNotEmpty()) {
                             putExtra(Intent.EXTRA_INITIAL_INTENTS, cameraIntents.toTypedArray())
                         }
@@ -268,6 +387,23 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                failedUrl = null
+                offlinePanel.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    val uri = request.url
+                    failedUrl = if (uri.scheme == "https" && uri.host == "cdljob.info") uri.toString() else APP_URL
+                    webView.visibility = View.GONE
+                    offlinePanel.visibility = View.VISIBLE
+                }
+                super.onReceivedError(view, request, error)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -301,6 +437,12 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
         if (requestCode == NOTIFICATION_REQUEST) {
+            val testRequested = pendingLocalNotificationTest
+            pendingLocalNotificationTest = false
+            if (testRequested) {
+                if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) testLocalNotification()
+                else Toast.makeText(this, "Notifications denied. Enable CDL Hub notifications in Android settings.", Toast.LENGTH_LONG).show()
+            }
             return
         }
 
@@ -372,16 +514,27 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
+    private fun handleBackNavigation() {
         if (::webView.isInitialized && webView.canGoBack()) {
+            failedUrl = null
+            offlinePanel.visibility = View.GONE
+            webView.visibility = View.VISIBLE
             webView.goBack()
         } else {
-            super.onBackPressed()
+            moveTaskToBack(true)
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackNavigation()
+    }
+
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallback = null
+        }
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.webChromeClient = null
