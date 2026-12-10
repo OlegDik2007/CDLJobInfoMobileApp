@@ -13,6 +13,13 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.app.NotificationManager
 import android.view.View
+import android.view.WindowInsets
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import android.webkit.WebResourceError
+import android.widget.Button
+import android.widget.TextView
+import android.view.Gravity
 import android.view.ContextThemeWrapper
 import android.view.Menu
 import android.view.MenuItem
@@ -45,6 +52,9 @@ class MainActivity : Activity() {
     }
 
     private lateinit var webView: WebView
+    private lateinit var offlinePanel: LinearLayout
+    private var failedUrl: String? = null
+    private var backCallback: OnBackInvokedCallback? = null
     private var pendingGeoCallback: GeolocationPermissions.Callback? = null
     private var pendingGeoOrigin: String? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -68,13 +78,51 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(7, 17, 31))
         }
         val toolbarHeight = (52 * resources.displayMetrics.density).toInt()
+        offlinePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(Color.rgb(7, 17, 31))
+            val spacing = (24 * resources.displayMetrics.density).toInt()
+            setPadding(spacing, spacing, spacing, spacing)
+            addView(TextView(this@MainActivity).apply {
+                text = "Unable to load CDL Hub. Check your connection and try again."
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                gravity = Gravity.CENTER
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Retry"
+                setOnClickListener {
+                    val url = failedUrl ?: APP_URL
+                    failedUrl = null
+                    offlinePanel.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    webView.loadUrl(url)
+                }
+            })
+        }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(toolbar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, toolbarHeight))
             addView(webView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(offlinePanel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            container.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                WindowInsets.CONSUMED
+            }
         }
         setContentView(container)
+        container.requestApplyInsets()
         setActionBar(toolbar)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val callback = OnBackInvokedCallback { handleBackNavigation() }
+            backCallback = callback
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+        }
 
         configureWebView()
         // The high-priority channel must exist before FCM posts background notifications.
@@ -339,6 +387,23 @@ class MainActivity : Activity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                failedUrl = null
+                offlinePanel.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    val uri = request.url
+                    failedUrl = if (uri.scheme == "https" && uri.host == "cdljob.info") uri.toString() else APP_URL
+                    webView.visibility = View.GONE
+                    offlinePanel.visibility = View.VISIBLE
+                }
+                super.onReceivedError(view, request, error)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -449,16 +514,27 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
+    private fun handleBackNavigation() {
         if (::webView.isInitialized && webView.canGoBack()) {
+            failedUrl = null
+            offlinePanel.visibility = View.GONE
+            webView.visibility = View.VISIBLE
             webView.goBack()
         } else {
-            super.onBackPressed()
+            moveTaskToBack(true)
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackNavigation()
+    }
+
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            backCallback = null
+        }
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.webChromeClient = null
