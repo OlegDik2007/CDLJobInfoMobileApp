@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import UIKit
+import Security
 
 final class LocationPermissionManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     static let shared = LocationPermissionManager()
@@ -243,5 +244,52 @@ enum MobileDeviceApi {
         request.setValue("CDLDriverHubIOS/0.9.1", forHTTPHeaderField: "User-Agent")
 
         URLSession.shared.dataTask(with: request).resume()
+    }
+}
+
+
+// Native-only credential storage. Not activated until server migration is ready.
+enum DeviceCredentials {
+    struct Identity: Codable {
+        let installationId: String
+        let credential: String
+    }
+    private static let service = "info.cdljob.driverhub.device-auth-v2"
+    private static let lock = NSLock()
+
+    private static func randomHex(_ count: Int) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: count)
+        let status = bytes.withUnsafeMutableBytes { buffer in
+            SecRandomCopyBytes(kSecRandomDefault, count, buffer.baseAddress!)
+        }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func loadOrCreate() throws -> Identity {
+        lock.lock()
+        defer { lock.unlock() }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "installation"
+        ]
+        var read = query
+        read[kSecReturnData as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecSuccess {
+            guard let data = result as? Data else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode)) }
+            return try JSONDecoder().decode(Identity.self, from: data)
+        }
+        guard status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let identity = try Identity(installationId: "v2-" + randomHex(16), credential: randomHex(32))
+        var add = query
+        add[kSecValueData as String] = try JSONEncoder().encode(identity)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let added = SecItemAdd(add as CFDictionary, nil)
+        guard added == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(added)) }
+        return identity
     }
 }
