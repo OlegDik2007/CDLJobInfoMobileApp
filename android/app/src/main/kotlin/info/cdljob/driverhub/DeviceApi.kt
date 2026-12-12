@@ -13,6 +13,9 @@ object DeviceApi {
     private const val PUSH_REGISTERED = "push_registered"
     private const val PUSH_REGISTERED_AT = "push_registered_at"
     private const val PUSH_TOKEN = "push_token"
+    // Disabled until backend token ownership migration and device QA are complete.
+    private const val AUTH_V2_ENABLED = false
+    private var enrolledIdentity: String? = null
     private val executor = Executors.newSingleThreadExecutor()
 
     private fun deviceId(context: Context): String {
@@ -55,7 +58,7 @@ object DeviceApi {
             .put("app_version", appVersion(context))
             .put("enabled", enabled)
 
-        post("/api/mobile-device-register", body) { ok, response ->
+        post(context, "/api/mobile-device-register", body) { ok, response ->
             val accepted = ok && response?.optBoolean("registered", false) == true
             prefs.edit()
                 .putBoolean(PUSH_REGISTERED, accepted)
@@ -85,7 +88,7 @@ object DeviceApi {
             .put("app_version", appVersion(context))
             .put("enabled", isRoadMonitoringEnabled(context))
 
-        post("/api/mobile-device-location", body) { ok, response ->
+        post(context, "/api/mobile-device-location", body) { ok, response ->
             // null is network failure; do not claim the provider is disabled.
             val configured = if (ok && response?.optJSONObject("push") != null)
                 response.optJSONObject("push").optBoolean("configured", false)
@@ -95,15 +98,42 @@ object DeviceApi {
     }
 
     private fun post(
+        context: Context,
         path: String,
         body: JSONObject,
         callback: ((Boolean, JSONObject?) -> Unit)? = null
     ) {
         executor.execute {
+            try {
+                val identity = if (AUTH_V2_ENABLED) DeviceCredentials.loadOrCreate(context) else null
+                if (identity != null) {
+                    if (enrolledIdentity != identity.installationId) {
+                        val enrollment = JSONObject().put("installation_id", identity.installationId).put("platform", "android")
+                        val (ok, response) = request("/api/mobile-device-enroll", enrollment, identity.credential)
+                        if (!ok || response?.optBoolean("enrolled", false) != true) {
+                            callback?.invoke(false, null)
+                            return@execute
+                        }
+                        enrolledIdentity = identity.installationId
+                    }
+                    body.put("device_id", identity.installationId)
+                }
+                val (ok, response) = request(path, body, identity?.credential)
+                if (!ok && identity != null) enrolledIdentity = null
+                callback?.invoke(ok, response)
+            } catch (_: Exception) {
+                callback?.invoke(false, null)
+            }
+        }
+    }
+
+    private fun request(path: String, body: JSONObject, credential: String?): Pair<Boolean, JSONObject?> {
             var connection: HttpURLConnection? = null
             try {
                 connection = (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
                     requestMethod = "POST"
+                    if (credential != null) setRequestProperty("Authorization", "Bearer " + credential)
                     connectTimeout = 10_000
                     readTimeout = 10_000
                     doOutput = true
@@ -125,12 +155,11 @@ object DeviceApi {
                     null
                 }
 
-                callback?.invoke(code in 200..299, json)
+                return Pair(code in 200..299, json)
             } catch (_: Exception) {
-                callback?.invoke(false, null)
+                return Pair(false, null)
             } finally {
                 connection?.disconnect()
             }
-        }
     }
 }
