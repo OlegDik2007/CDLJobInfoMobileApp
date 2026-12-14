@@ -1,6 +1,11 @@
 name: Build CDL Driver Hub iOS
 
 on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'branding/**'
+      - '.github/workflows/build-ios.yml'
   push:
     branches: [ main ]
     paths:

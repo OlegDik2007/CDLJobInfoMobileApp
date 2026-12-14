@@ -1,5 +1,10 @@
 name: Verify iOS release archive
 on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'branding/**'
+      - '.github/workflows/archive-ios.yml'
   workflow_dispatch:
   push:
     branches: [main]
@@ -44,6 +49,10 @@ jobs:
           APP="$RUNNER_TEMP/CDLDriverHub.xcarchive/Products/Applications/CDLDriverHub.app"
           test -d "$APP"
           test -f "$APP/PrivacyInfo.xcprivacy"
+          EXEC=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" "$APP/Info.plist")
+          test -n "$EXEC" && test -f "$APP/$EXEC"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = "11"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = "0.9.2"
           plutil -lint "$APP/Info.plist" "$APP/PrivacyInfo.xcprivacy"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = "info.cdljob.driverhub"
       - name: Upload archive diagnostic log
