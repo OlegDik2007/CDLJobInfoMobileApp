@@ -305,13 +305,47 @@ enum MobileDeviceApi {
             finish()
             return
         }
-        authSession.dataTask(with: request) { _, response, error in
+        authSession.dataTask(with: request) { data, response, error in
             authQueue.async {
-                if (response as? HTTPURLResponse)?.statusCode == 401 { enrolledID = nil }
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if status == 409 && item.path == "/api/mobile-device-register",
+                   let data, let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   result["error"] as? String == "Push token registration conflict",
+                   let legacyID = item.body["device_id"] as? String, let token = item.body["push_token"] as? String {
+                    let migration: [String: Any] = ["action":"start","installation_id":identity.installationId,
+                        "platform":"ios","legacy_device_id":legacyID,"push_token":token]
+                    if let next = makeRequest(path: "/api/mobile-device-migrate", body: migration, credential: identity.credential) {
+                        authSession.dataTask(with: next).resume()
+                    }
+                }
+                if status == 401 { enrolledID = nil }
                 if error != nil { print("Authenticated device request unavailable") }
                 finish()
             }
         }.resume()
+    }
+
+    static func confirmMigration(_ userInfo: [AnyHashable: Any]) {
+        guard authV2Enabled, let id = userInfo["installation_id"] as? String,
+              let proof = userInfo["migration_proof"] as? String,
+              proof.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return }
+        authQueue.async {
+            do {
+                let identity = try DeviceCredentials.loadOrCreate()
+                guard identity.installationId == id else { return }
+                let body: [String: Any] = ["action":"confirm","installation_id":id,"platform":"ios","proof":proof]
+                guard let request = makeRequest(path: "/api/mobile-device-migrate", body: body, credential: identity.credential) else { return }
+                authSession.dataTask(with: request) { data, response, error in
+                    guard error == nil, let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                          let data, let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          result["migrated"] as? Bool == true else { return }
+                    DispatchQueue.main.async {
+                        setPushEnabled(UserDefaults.standard.bool(forKey: monitorKey) &&
+                            LocationPermissionManager.shared.authorizationStatus == .authorizedAlways)
+                    }
+                }.resume()
+            } catch { print("Secure token migration unavailable") }
+        }
     }
 
     private static func finish() {
