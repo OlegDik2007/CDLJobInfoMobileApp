@@ -125,6 +125,7 @@ class MainActivity : Activity() {
         }
 
         configureWebView()
+        handleMigrationIntent(intent)
         // The high-priority channel must exist before FCM posts background notifications.
         CdlFirebaseMessagingService.ensureAlertChannel(this)
         initializePush()
@@ -477,9 +478,18 @@ class MainActivity : Activity() {
         pendingGeoOrigin = null
     }
 
+    private fun handleMigrationIntent(intent: Intent?) {
+        if (intent?.getStringExtra("kind") != "device_migration") return
+        DeviceApi.confirmMigration(this, intent.getStringExtra("installation_id"), intent.getStringExtra("migration_proof"))
+        intent.removeExtra("migration_proof")
+        intent.removeExtra("installation_id")
+        intent.removeExtra("kind")
+    }
+
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleMigrationIntent(intent)
         if (shouldOpenAlerts(intent) && ::webView.isInitialized) {
             webView.loadUrl("$APP_URL#alerts")
         }
