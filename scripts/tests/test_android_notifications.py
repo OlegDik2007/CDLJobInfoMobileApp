@@ -16,8 +16,8 @@ class NotificationsTest(unittest.TestCase):
     def test_build_release_is_incremental(self):
         gradle = (APP / "build.gradle").read_text()
         self.assertRegex(gradle, r"applicationId\s+'com\.avidetechnologies\.cdlroadhub'")
-        self.assertRegex(gradle, r"versionCode\s+13\b")
-        self.assertRegex(gradle, r"versionName\s+'1\.0\.1-rc2'")
+        self.assertRegex(gradle, r"versionCode\s+14\b")
+        self.assertRegex(gradle, r"versionName\s+'1\.0\.1'")
 
     def test_manifest_declares_notifications_without_background_location(self):
         manifest = (APP / "src/main/AndroidManifest.xml").read_text()
