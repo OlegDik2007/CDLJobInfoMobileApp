@@ -165,6 +165,10 @@ enum MobileDeviceApi {
     private static let authV2Enabled = false // Enable only after migration and device QA.
     private static let authSession = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
     private static let monitorKey = "cdl_background_road_alerts_explicit_v2"
+    private static let authQueue = DispatchQueue(label: "cdl.device.auth.serial")
+    private static var pending: [(path: String, body: [String: Any])] = []
+    private static var inFlight = false
+    private static var enrolledID: String?
 
     private static var deviceId: String {
         if let identifier = UIDevice.current.identifierForVendor?.uuidString {
@@ -235,29 +239,85 @@ enum MobileDeviceApi {
 
     private static func post(path: String, body: [String: Any]) {
         if authV2Enabled {
-            do {
-                let identity = try DeviceCredentials.loadOrCreate()
-                let enrollment: [String: Any] = ["installation_id": identity.installationId, "platform": "ios"]
-                guard let request = makeRequest(path: "/api/mobile-device-enroll", body: enrollment, credential: identity.credential) else { return }
-                authSession.dataTask(with: request) { data, response, error in
-                    guard error == nil, let http = response as? HTTPURLResponse,
-                          (200...299).contains(http.statusCode), let data,
-                          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                          json["enrolled"] as? Bool == true else { return }
-                    var authenticated = body
-                    authenticated["device_id"] = identity.installationId
-                    if path == "/api/mobile-device-location" && !UserDefaults.standard.bool(forKey: monitorKey) { return }
-                    if path == "/api/mobile-device-register" && body["enabled"] as? Bool == true && !UserDefaults.standard.bool(forKey: monitorKey) { return }
-                    guard let next = makeRequest(path: path, body: authenticated, credential: identity.credential) else { return }
-                    authSession.dataTask(with: next).resume()
-                }.resume()
-            } catch {
-                print("Device credential unavailable")
+            authQueue.async {
+                // Keep only the newest queued GPS heartbeat, never reorder control requests.
+                if path == "/api/mobile-device-location" {
+                    if pending.last?.path == path { pending.removeLast() }
+                } else if body["enabled"] as? Bool == false {
+                    pending.removeAll { $0.path == "/api/mobile-device-location" }
+                }
+                pending.append((path, body))
+                drain()
             }
             return
         }
         guard let request = makeRequest(path: path, body: body, credential: nil) else { return }
         URLSession.shared.dataTask(with: request).resume()
+    }
+
+    // All queue state is accessed on authQueue. Only one authenticated request
+    // chain runs at a time; a successful enrollment is reused in this process.
+    private static func drain() {
+        guard !inFlight, !pending.isEmpty else { return }
+        let item = pending.removeFirst()
+        inFlight = true
+        do {
+            let identity = try DeviceCredentials.loadOrCreate()
+            if enrolledID == identity.installationId {
+                sendAuthenticated(item, identity: identity)
+                return
+            }
+            let enrollment: [String: Any] = ["installation_id": identity.installationId, "platform": "ios"]
+            guard let request = makeRequest(path: "/api/mobile-device-enroll", body: enrollment, credential: identity.credential) else {
+                finish()
+                return
+            }
+            authSession.dataTask(with: request) { data, response, error in
+                authQueue.async {
+                    guard error == nil, let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode), let data,
+                          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          json["enrolled"] as? Bool == true else {
+                        enrolledID = nil
+                        finish()
+                        return
+                    }
+                    enrolledID = identity.installationId
+                    sendAuthenticated(item, identity: identity)
+                }
+            }.resume()
+        } catch {
+            enrolledID = nil
+            print("Device credential unavailable")
+            finish()
+        }
+    }
+
+    private static func sendAuthenticated(_ item: (path: String, body: [String: Any]), identity: DeviceCredentials.Identity) {
+        let optedIn = UserDefaults.standard.bool(forKey: monitorKey)
+        if !optedIn && (item.path == "/api/mobile-device-location" || item.body["enabled"] as? Bool == true) {
+            finish()
+            return
+        }
+        var body = item.body
+        body["device_id"] = identity.installationId
+        guard let request = makeRequest(path: item.path, body: body, credential: identity.credential) else {
+            finish()
+            return
+        }
+        authSession.dataTask(with: request) { _, response, error in
+            authQueue.async {
+                if (response as? HTTPURLResponse)?.statusCode == 401 { enrolledID = nil }
+                if error != nil { print("Authenticated device request unavailable") }
+                finish()
+            }
+        }.resume()
+    }
+
+    private static func finish() {
+        inFlight = false
+        // Schedule instead of recursively draining a long sequence of skipped items.
+        authQueue.async { drain() }
     }
 
     private static func makeRequest(path: String, body: [String: Any], credential: String?) -> URLRequest? {
