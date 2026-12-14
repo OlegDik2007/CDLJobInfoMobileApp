@@ -59,6 +59,10 @@ class CdlFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        if (message.data["kind"] == "device_migration") {
+            DeviceApi.confirmMigration(this, message.data["installation_id"], message.data["migration_proof"])
+            return
+        }
 
         val title = message.notification?.title
             ?: message.data["title"]
