@@ -63,6 +63,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        if notification.request.content.userInfo["kind"] as? String == "device_migration" {
+            MobileDeviceApi.confirmMigration(notification.request.content.userInfo)
+            completionHandler([])
+            return
+        }
         completionHandler([.banner, .sound, .badge])
     }
 
@@ -71,6 +76,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        if response.notification.request.content.userInfo["kind"] as? String == "device_migration" {
+            MobileDeviceApi.confirmMigration(response.notification.request.content.userInfo)
+            completionHandler()
+            return
+        }
         UserDefaults.standard.set(true, forKey: openAlertsKey)
         NotificationCenter.default.post(name: .cdlOpenRoadAlerts, object: nil)
         completionHandler()
