@@ -162,6 +162,8 @@ enum MobileDeviceApi {
     private static let baseURL = URL(string: "https://cdljob.info")!
     private static let fallbackDeviceIdKey = "cdl_ios_device_id"
     private static let pushTokenKey = "cdl_ios_push_token"
+    private static let authV2Enabled = false // Enable only after migration and device QA.
+    private static let authSession = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
     private static let monitorKey = "cdl_background_road_alerts_explicit_v2"
 
     private static var deviceId: String {
@@ -232,21 +234,53 @@ enum MobileDeviceApi {
     }
 
     private static func post(path: String, body: [String: Any]) {
-        guard let url = URL(string: path, relativeTo: baseURL) else { return }
-        guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return }
+        if authV2Enabled {
+            do {
+                let identity = try DeviceCredentials.loadOrCreate()
+                let enrollment: [String: Any] = ["installation_id": identity.installationId, "platform": "ios"]
+                guard let request = makeRequest(path: "/api/mobile-device-enroll", body: enrollment, credential: identity.credential) else { return }
+                authSession.dataTask(with: request) { data, response, error in
+                    guard error == nil, let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode), let data,
+                          let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          json["enrolled"] as? Bool == true else { return }
+                    var authenticated = body
+                    authenticated["device_id"] = identity.installationId
+                    if path == "/api/mobile-device-location" && !UserDefaults.standard.bool(forKey: monitorKey) { return }
+                    if path == "/api/mobile-device-register" && body["enabled"] as? Bool == true && !UserDefaults.standard.bool(forKey: monitorKey) { return }
+                    guard let next = makeRequest(path: path, body: authenticated, credential: identity.credential) else { return }
+                    authSession.dataTask(with: next).resume()
+                }.resume()
+            } catch {
+                print("Device credential unavailable")
+            }
+            return
+        }
+        guard let request = makeRequest(path: path, body: body, credential: nil) else { return }
+        URLSession.shared.dataTask(with: request).resume()
+    }
 
+    private static func makeRequest(path: String, body: [String: Any], credential: String?) -> URLRequest? {
+        guard let url = URL(string: path, relativeTo: baseURL),
+              let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 12
         request.httpBody = payload
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("CDLDriverHubIOS/0.9.1", forHTTPHeaderField: "User-Agent")
-
-        URLSession.shared.dataTask(with: request).resume()
+        request.setValue("CDLDriverHubIOS/" + appVersion, forHTTPHeaderField: "User-Agent")
+        if let credential { request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization") }
+        return request
     }
 }
 
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
 
 // Native-only credential storage. Not activated until server migration is ready.
 enum DeviceCredentials {
