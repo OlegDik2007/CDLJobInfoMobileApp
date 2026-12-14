@@ -119,10 +119,39 @@ object DeviceApi {
                     body.put("device_id", identity.installationId)
                 }
                 val (ok, response) = request(path, body, identity?.credential)
+                if (!ok && identity != null && path == "/api/mobile-device-register" &&
+                    response?.optString("error") == "Push token registration conflict") {
+                    val migration = JSONObject().put("action", "start")
+                        .put("installation_id", identity.installationId).put("platform", "android")
+                        .put("legacy_device_id", deviceId(context))
+                        .put("push_token", body.optString("push_token"))
+                    request("/api/mobile-device-migrate", migration, identity.credential)
+                }
                 if (!ok && identity != null) enrolledIdentity = null
                 callback?.invoke(ok, response)
             } catch (_: Exception) {
                 callback?.invoke(false, null)
+            }
+        }
+    }
+
+    // Challenge is received via the provider, not returned by the migration API.
+    fun confirmMigration(context: Context, installationId: String?, proof: String?) {
+        if (!AUTH_V2_ENABLED || installationId == null || proof == null ||
+            !proof.matches(Regex("[a-f0-9]{64}"))) return
+        executor.execute {
+            try {
+                val identity = DeviceCredentials.loadOrCreate(context)
+                if (identity.installationId != installationId) return@execute
+                val body = JSONObject().put("action", "confirm")
+                    .put("installation_id", installationId).put("platform", "android").put("proof", proof)
+                val (ok, response) = request("/api/mobile-device-migrate", body, identity.credential)
+                if (ok && response?.optBoolean("migrated", false) == true) {
+                    enrolledIdentity = identity.installationId
+                    setNotificationsEnabled(context, isRoadMonitoringEnabled(context))
+                }
+            } catch (_: Exception) {
+                android.util.Log.w("CDLPush", "Secure token migration unavailable")
             }
         }
     }
