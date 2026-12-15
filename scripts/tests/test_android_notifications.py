@@ -54,6 +54,14 @@ class NotificationsTest(unittest.TestCase):
         self.assertIn('RoadAlertChecker.check(', service)
         self.assertIn('if (!manager.areNotificationsEnabled()) return', read("RoadAlertChecker.kt"))
 
+    def test_release_requires_firebase_client_config(self):
+        gradle = (APP / "build.gradle").read_text()
+        self.assertIn("apply from: 'firebase-config.gradle'", gradle)
+        self.assertIn("dependsOn 'verifyFirebaseReleaseConfig'", gradle)
+        workflows = APP.parents[1] / ".github/workflows"
+        for name in ("build-google-play-signed.yml", "release-android.yml"):
+            self.assertNotIn("CDL_ALLOW_MISSING_FIREBASE", (workflows / name).read_text())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
