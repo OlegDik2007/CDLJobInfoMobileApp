@@ -1,0 +1,48 @@
+// Firebase client values come from the build environment and are never stored in Git.
+// Without them the app compiles and runs, but it can never obtain an FCM push token.
+// Play builds 12 and 13 shipped that way, so release builds now stop instead.
+def firebaseConfig = [
+    'FIREBASE_PROJECT_ID',
+    'FIREBASE_APPLICATION_ID',
+    'FIREBASE_API_KEY',
+    'FIREBASE_GCM_SENDER_ID'
+].collectEntries { name -> [(name): (System.getenv(name) ?: '').trim()] }
+
+ext.firebaseConfig = firebaseConfig
+
+// Error messages name the variables only. They must never contain the values.
+def missing = firebaseConfig.findAll { it.value.isEmpty() }.keySet().toList()
+def problems = []
+if (missing) {
+    problems << "missing: ${missing.join(', ')}".toString()
+}
+def appId = firebaseConfig.FIREBASE_APPLICATION_ID
+def senderId = firebaseConfig.FIREBASE_GCM_SENDER_ID
+def appIdMatch = appId =~ /^\d+:(\d+):android:[0-9a-f]+$/
+if (appId && !appIdMatch.matches()) {
+    problems << 'FIREBASE_APPLICATION_ID is not an Android app ID (expected 1:<number>:android:<hex>)'
+}
+if (senderId && !(senderId ==~ /^\d+$/)) {
+    problems << 'FIREBASE_GCM_SENDER_ID must contain digits only'
+} else if (senderId && appIdMatch.matches() && appIdMatch.group(1) != senderId) {
+    problems << 'FIREBASE_GCM_SENDER_ID and FIREBASE_APPLICATION_ID belong to different Firebase projects'
+}
+
+// For CI compile checks only, and only when nothing is configured at all.
+// A partly filled or inconsistent configuration always fails.
+def compileCheckOnly = System.getenv('CDL_ALLOW_MISSING_FIREBASE') == 'true' && missing.size() == firebaseConfig.size()
+
+tasks.register('verifyFirebaseReleaseConfig') {
+    group = 'verification'
+    description = 'Stops release builds that could never register for push notifications.'
+    doLast {
+        if (problems.isEmpty()) {
+            logger.lifecycle('Firebase client configuration present')
+        } else if (compileCheckOnly) {
+            logger.warn('WARNING: no Firebase configuration. This build cannot receive push. Do not publish it.')
+        } else {
+            throw new GradleException("Firebase client configuration is invalid (${problems.join('; ')}). " +
+                'This release could not receive push notifications. See PRODUCTION_READINESS.md.')
+        }
+    }
+}

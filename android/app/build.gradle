@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+apply from: 'firebase-config.gradle'
+
 android {
     namespace 'info.cdljob.driverhub'
     compileSdk 36
@@ -19,10 +21,10 @@ android {
     }
 
     defaultConfig {
-        buildConfigField 'String', 'FIREBASE_PROJECT_ID', '"' + (System.getenv('FIREBASE_PROJECT_ID') ?: '') + '"'
-        buildConfigField 'String', 'FIREBASE_APPLICATION_ID', '"' + (System.getenv('FIREBASE_APPLICATION_ID') ?: '') + '"'
-        buildConfigField 'String', 'FIREBASE_API_KEY', '"' + (System.getenv('FIREBASE_API_KEY') ?: '') + '"'
-        buildConfigField 'String', 'FIREBASE_GCM_SENDER_ID', '"' + (System.getenv('FIREBASE_GCM_SENDER_ID') ?: '') + '"'
+        buildConfigField 'String', 'FIREBASE_PROJECT_ID', '"' + firebaseConfig.FIREBASE_PROJECT_ID + '"'
+        buildConfigField 'String', 'FIREBASE_APPLICATION_ID', '"' + firebaseConfig.FIREBASE_APPLICATION_ID + '"'
+        buildConfigField 'String', 'FIREBASE_API_KEY', '"' + firebaseConfig.FIREBASE_API_KEY + '"'
+        buildConfigField 'String', 'FIREBASE_GCM_SENDER_ID', '"' + firebaseConfig.FIREBASE_GCM_SENDER_ID + '"'
     }
 
     compileOptions {
@@ -51,6 +53,11 @@ android {
             }
         }
     }
+}
+
+// Runs for bundleRelease and assembleRelease, signed or not.
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    dependsOn 'verifyFirebaseReleaseConfig'
 }
 
 dependencies {

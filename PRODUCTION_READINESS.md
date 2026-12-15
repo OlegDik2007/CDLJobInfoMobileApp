@@ -68,6 +68,17 @@
 - `FIREBASE_API_KEY`
 - `FIREBASE_GCM_SENDER_ID`
 
+Register an Android app with package `com.avidetechnologies.cdlroadhub` in the same Firebase project as the backend service account, then copy the values from its `google-services.json`:
+
+| GitHub secret | Field in `google-services.json` |
+|---|---|
+| `FIREBASE_PROJECT_ID` | `project_info.project_id` |
+| `FIREBASE_GCM_SENDER_ID` | `project_info.project_number` |
+| `FIREBASE_APPLICATION_ID` | `client[].client_info.mobilesdk_app_id` |
+| `FIREBASE_API_KEY` | `client[].api_key[].current_key` |
+
+Use the `client` entry whose `package_name` is `com.avidetechnologies.cdlroadhub`. Release builds stop when a value is missing or the IDs do not match. `CDL_ALLOW_MISSING_FIREBASE=true` is for CI compile checks only; never set it for a build that will be published.
+
 ### Production backend secrets
 
 - `CRON_SECRET` to authorize scheduled retention.
